@@ -491,6 +491,41 @@ code, pre, kbd { font-family: var(--font-mono); }
 .nav-cmd:active { transform: scale(.96); }
 .nav-cmd .icon { width: 14px; height: 14px; }
 
+.nav-auth {
+  display: inline-flex;
+  align-items: center;
+  gap: .38rem;
+  margin-left: .2rem;
+  padding-left: .5rem;
+  border-left: 1px solid var(--border);
+}
+.nav-user {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  max-width: 110px;
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: .64rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-user .icon { width: 13px; height: 13px; color: var(--success); flex: none; }
+.nav-logout-form { display: contents; }
+.nav-logout {
+  height: 29px;
+  padding: 0 .5rem;
+  color: var(--fg-3);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  font: 500 .68rem var(--font-sans);
+  transition: color var(--t-fast) var(--ease), background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.nav-logout:hover { color: var(--fg); background: var(--tint-2); border-color: var(--border); }
+
 /* ═══ 8 · Sidebar ══════════════════════════════════════════════════ */
 .sidebar {
   grid-area: side;
@@ -2897,6 +2932,9 @@ details.syntax[open] > summary { margin-bottom: .6rem; border-color: var(--borde
   .logo-text { display: none; }
   .nav-link span { display: none; }
   .nav-cmd .kbd { display: none; }
+  .nav-user > span { display: none; }
+  .nav-auth { padding-left: .25rem; }
+  .nav-logout { padding: 0 .28rem; }
   .hero { padding: 1.2rem 1.05rem; border-radius: var(--radius-lg); }
   .hero-kpis { gap: 1rem; }
   .stats-grid { grid-template-columns: repeat(auto-fit, minmax(146px, 1fr)); }

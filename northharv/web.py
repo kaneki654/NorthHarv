@@ -3,19 +3,24 @@ NorthHarv Web Application — FastAPI + WebSocket
 Wraps the engine.core engine with a full web UI and REST API.
 """
 import asyncio
+import hmac
 import csv
 import io
 import json
 import os
 import random as _random
 import resource
+import secrets
 import sqlite3
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote, urlsplit
+from engine import web_crawler
 
 # Raise the open-file-descriptor limit so high-concurrency scanning
 # doesn't exhaust the default 1024 soft limit.
@@ -36,13 +41,15 @@ from engine import id_detector as _id  # noqa: E402
 
 from fastapi import (
     BackgroundTasks, FastAPI, HTTPException, Query,
-    WebSocket, WebSocketDisconnect, Request
+    Form, WebSocket, WebSocketDisconnect, Request
 )
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
+from starlette.middleware.sessions import SessionMiddleware
 
+from northharv import auth  # noqa: E402
 from northharv import wordlists  # noqa: E402
 
 # ── Paths ──────────────────────────────────────────────────────────────────
@@ -55,6 +62,202 @@ app = FastAPI(
     version="1.0.0",
     docs_url="/api/docs",
     redoc_url="/api/redoc",
+)
+
+
+# ── Authentication and security boundary ─────────────────────────────────────
+# The session key is deliberately generated when it is not configured rather
+# than shipped as a reusable secret.  Set NORTHHARV_SESSION_SECRET to a long,
+# random value when running more than one worker or when sessions must survive
+# a restart.
+SESSION_SECRET = os.getenv("NORTHHARV_SESSION_SECRET") or secrets.token_urlsafe(64)
+SESSION_MAX_AGE = int(os.getenv("NORTHHARV_SESSION_MAX_AGE", "3600"))
+SESSION_COOKIE_SECURE = os.getenv("NORTHHARV_COOKIE_SECURE", "0").lower() in {
+    "1", "true", "yes", "on"
+}
+
+
+def _session_is_authenticated(session: dict) -> bool:
+    """Validate the authenticated marker and its absolute lifetime."""
+
+    if session.get("authenticated") is not True:
+        return False
+    issued_at = session.get("authenticated_at")
+    if not isinstance(issued_at, (int, float)):
+        return False
+    age = time.time() - issued_at
+    return 0 <= age <= SESSION_MAX_AGE
+
+
+def _csrf_is_valid(session: dict, supplied: str, *, key: str = "csrf_token") -> bool:
+    expected = session.get(key)
+    return bool(
+        isinstance(expected, str)
+        and expected
+        and isinstance(supplied, str)
+        and supplied
+        and hmac.compare_digest(expected, supplied)
+    )
+
+
+def _safe_next_url(candidate: str) -> str:
+    """Allow only same-origin relative paths after login."""
+
+    candidate = str(candidate or "/")
+    parsed = urlsplit(candidate)
+    if (
+        not candidate.startswith("/")
+        or candidate.startswith("//")
+        or "\\" in candidate
+        or any(ord(char) < 0x20 or ord(char) == 0x7F for char in candidate)
+        or parsed.scheme
+        or parsed.netloc
+    ):
+        return "/"
+    return candidate
+
+
+class _LoginThrottle:
+    """Bounded in-process failed-login throttle keyed by client address."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._attempts: dict[str, tuple[int, float, float]] = {}
+        self.window_seconds = 15 * 60
+        self.max_failures = 5
+        self.lockout_seconds = 15 * 60
+        self.max_entries = 10_000
+
+    def _prune(self, now: float) -> None:
+        if len(self._attempts) <= self.max_entries:
+            return
+        expired = [
+            key
+            for key, (_, first_seen, blocked_until) in self._attempts.items()
+            if now - first_seen >= self.window_seconds and blocked_until <= now
+        ]
+        for key in expired[: max(1, len(expired) // 2)]:
+            self._attempts.pop(key, None)
+
+    def blocked_for(self, key: str) -> int:
+        now = time.monotonic()
+        with self._lock:
+            record = self._attempts.get(key)
+            if not record:
+                return 0
+            _, first_seen, blocked_until = record
+            if now - first_seen >= self.window_seconds and blocked_until <= now:
+                self._attempts.pop(key, None)
+                return 0
+            return max(0, int(blocked_until - now + 0.999))
+
+    def failed(self, key: str) -> int:
+        now = time.monotonic()
+        with self._lock:
+            count, first_seen, blocked_until = self._attempts.get(key, (0, now, 0.0))
+            if now - first_seen >= self.window_seconds:
+                count, first_seen, blocked_until = 0, now, 0.0
+            count += 1
+            if count >= self.max_failures:
+                blocked_until = now + self.lockout_seconds
+            self._attempts[key] = (count, first_seen, blocked_until)
+            self._prune(now)
+            return max(0, int(blocked_until - now + 0.999))
+
+    def succeeded(self, key: str) -> None:
+        with self._lock:
+            self._attempts.pop(key, None)
+
+
+_login_throttle = _LoginThrottle()
+
+
+def _client_key(request: Request) -> str:
+    # Do not trust X-Forwarded-For unless a trusted proxy layer has already
+    # normalized it.  An attacker-controlled header must not bypass throttling.
+    return request.client.host if request.client else "unknown"
+
+
+def _security_headers(response, *, no_store: bool = False):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+    )
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; base-uri 'self'; object-src 'none'; "
+        "frame-ancestors 'none'; form-action 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; "
+        "connect-src 'self'",
+    )
+    if no_store:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+    if response.headers.get("content-type", "").startswith("text/html"):
+        response.headers.setdefault("X-XSS-Protection", "0")
+    return response
+
+
+@app.middleware("http")
+async def auth_guard(request: Request, call_next):
+    """Require an authenticated session for every non-public HTTP route."""
+
+    path = request.url.path
+    public = path == "/login" or path == "/logout" or path.startswith("/static/")
+    session = getattr(request, "session", {})
+    authenticated = _session_is_authenticated(session)
+
+    if not public and not authenticated:
+        if path.startswith("/api/"):
+            return _security_headers(
+                JSONResponse(
+                    {"detail": "Authentication required"},
+                    status_code=401,
+                    headers={"Cache-Control": "no-store"},
+                ),
+                no_store=True,
+            )
+        destination = request.url.path
+        if request.url.query:
+            destination += f"?{request.url.query}"
+        login_url = "/login?next=" + quote(_safe_next_url(destination), safe="")
+        return _security_headers(
+            RedirectResponse(login_url, status_code=303), no_store=True
+        )
+
+    if (
+        authenticated
+        and path.startswith("/api/")
+        and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and not _csrf_is_valid(session, request.headers.get("x-csrf-token", ""))
+    ):
+        return _security_headers(
+            JSONResponse(
+                {"detail": "CSRF validation failed"},
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            ),
+            no_store=True,
+        )
+
+    response = await call_next(request)
+    return _security_headers(response, no_store=authenticated or path in {"/login", "/logout"})
+
+
+# SessionMiddleware must wrap auth_guard so request.session exists before the
+# guard runs.  SameSite=Strict blocks cross-site cookie sends; Secure is enabled
+# for deployments that set NORTHHARV_COOKIE_SECURE=1 behind HTTPS.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=SESSION_SECRET,
+    session_cookie="northharv_session",
+    max_age=SESSION_MAX_AGE,
+    same_site="strict",
+    https_only=SESSION_COOKIE_SECURE,
 )
 
 class _RevalidatingStatic(StaticFiles):
@@ -111,6 +314,7 @@ _crawl_meta: dict[str, Any] = {}
 _crawl_task: Optional[asyncio.Task] = None
 _crawl_stop_event: Optional[asyncio.Event] = None
 _crawl_sse_queues: list[asyncio.Queue] = []
+_web_crawl_task: Optional[asyncio.Task] = None
 
 CRAWL_PARALLEL = int(os.getenv("CRAWL_PARALLEL", "32"))
 
@@ -120,6 +324,7 @@ _discover_sse_queues: list[asyncio.Queue] = []
 # ── Startup ─────────────────────────────────────────────────────────────────
 @app.on_event("startup")
 async def _startup():
+    global _web_crawl_task
     engine.init_db()
     engine.GEO = engine.GeoDB()
     engine.CVE = engine.CveDB()
@@ -127,14 +332,18 @@ async def _startup():
     _ensure_id_findings_table()
     _ensure_exposure_findings_table()
     _auto_start_crawl()
+    _web_crawl_task = asyncio.create_task(web_crawler.run(), name="web-apac-crawler")
     # Backfill tags for existing hosts that were stored before tag detection ran
     asyncio.ensure_future(asyncio.to_thread(engine.backfill_tags))
     # Backfill PCI findings for existing banners (INSERT OR IGNORE is idempotent)
     asyncio.ensure_future(asyncio.to_thread(engine.backfill_pci))
     # Backfill geo for hosts with null country (downloads ip2asn on first run)
     asyncio.ensure_future(asyncio.to_thread(engine.backfill_geo))
-
-
+@app.on_event("shutdown")
+async def _shutdown_web_crawler():
+    if _web_crawl_task is not None:
+        _web_crawl_task.cancel()
+        await asyncio.gather(_web_crawl_task, return_exceptions=True)
 def _ensure_id_findings_table():
     conn = engine.db()
     conn.execute("""
@@ -540,6 +749,9 @@ async def api_scan_cancel(scan_id: str):
 # ── WebSocket: live scan feed ──────────────────────────────────────────────────
 @app.websocket("/ws/scan/{scan_id}")
 async def ws_scan(websocket: WebSocket, scan_id: str):
+    if not _session_is_authenticated(websocket.scope.get("session", {})):
+        await websocket.close(code=1008, reason="authentication required")
+        return
     await websocket.accept()
     if scan_id not in scan_queues:
         await websocket.send_json({"event": "error", "message": "scan not found"})
@@ -1707,6 +1919,113 @@ def _resp(request: Request, name: str, ctx: dict = {}):
         return templates.TemplateResponse(name, {"request": request, **ctx})
 
 
+# ── Authentication UI ────────────────────────────────────────────────────────
+@app.get("/login")
+async def login_page(request: Request, next: str = Query("/")):
+    if _session_is_authenticated(request.session):
+        return RedirectResponse(_safe_next_url(next), status_code=303)
+
+    csrf_token = request.session.get("login_csrf")
+    if not isinstance(csrf_token, str) or not csrf_token:
+        csrf_token = auth.new_csrf_token()
+        request.session["login_csrf"] = csrf_token
+
+    return _resp(
+        request,
+        "login.html",
+        {
+            "next_url": _safe_next_url(next),
+            "error": "",
+            "logged_out": request.query_params.get("logged_out") == "1",
+        },
+    )
+
+
+@app.post("/login")
+async def login_submit(
+    request: Request,
+    username: str = Form(""),
+    password: str = Form(""),
+    next: str = Form("/"),
+    csrf_token: str = Form(""),
+):
+    next_url = _safe_next_url(next)
+
+    if not _csrf_is_valid(request.session, csrf_token, key="login_csrf"):
+        request.session["login_csrf"] = auth.new_csrf_token()
+        response = _resp(
+            request,
+            "login.html",
+            {
+                "next_url": next_url,
+                "error": "This sign-in form expired. Please try again.",
+                "logged_out": False,
+            },
+        )
+        response.status_code = 400
+        return response
+
+    key = _client_key(request)
+    retry_after = _login_throttle.blocked_for(key)
+    if retry_after:
+        response = _resp(
+            request,
+            "login.html",
+            {
+                "next_url": next_url,
+                "error": "Too many sign-in attempts. Please try again later.",
+                "logged_out": False,
+            },
+        )
+        response.status_code = 429
+        response.headers["Retry-After"] = str(retry_after)
+        return response
+
+    if auth.authenticate(username[:256], password):
+        _login_throttle.succeeded(key)
+        # Clear any pre-auth session data before issuing the authenticated
+        # session marker, preventing session fixation across the login boundary.
+        request.session.clear()
+        request.session.update(
+            {
+                "authenticated": True,
+                "username": auth.admin_username(),
+                "authenticated_at": time.time(),
+                "csrf_token": auth.new_csrf_token(),
+            }
+        )
+        return RedirectResponse(next_url, status_code=303)
+
+    retry_after = _login_throttle.failed(key)
+    request.session["login_csrf"] = auth.new_csrf_token()
+    response = _resp(
+        request,
+        "login.html",
+        {
+            "next_url": next_url,
+            "error": "Invalid username or password.",
+            "logged_out": False,
+        },
+    )
+    response.status_code = 429 if retry_after else 401
+    if retry_after:
+        response.headers["Retry-After"] = str(retry_after)
+    return response
+
+
+@app.post("/logout")
+async def logout(request: Request, csrf_token: str = Form("")):
+    if _session_is_authenticated(request.session) and not _csrf_is_valid(
+        request.session, csrf_token
+    ):
+        return _security_headers(
+            JSONResponse({"detail": "CSRF validation failed"}, status_code=403),
+            no_store=True,
+        )
+    request.session.clear()
+    return RedirectResponse("/login?logged_out=1", status_code=303)
+
+
 # ── Identity & Sensitive Data Discovery Engine ───────────────────────────────
 _id_dedup_state: dict = {}
 _id_config = _id.EngineConfig()
@@ -1963,7 +2282,7 @@ def _ensure_exposure_findings_table():
             last_observed        TEXT NOT NULL,
             finding_status       TEXT DEFAULT 'new',
             remediation          TEXT DEFAULT '',
-            references           TEXT DEFAULT '[]',
+            "references"         TEXT DEFAULT '[]',
             compliance_frameworks TEXT DEFAULT '[]',
             rule_id              TEXT DEFAULT '',
             raw_evidence_key     TEXT DEFAULT ''
@@ -2032,7 +2351,7 @@ async def api_engines_run(request: Request):
             (finding_id, target, asset_type, finding_type, title, description,
              severity, confidence, verification_status, source_resource,
              evidence, detection_engine, engine_version, first_observed,
-             last_observed, finding_status, remediation, references,
+             last_observed, finding_status, remediation, "references",
              compliance_frameworks, rule_id, raw_evidence_key)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (
@@ -2176,7 +2495,7 @@ async def ui_cve(request: Request, cve_id: str):
 
 
 # ── Launch helper ──────────────────────────────────────────────────────────────
-def start_server(port: int = 8080, host: str = "0.0.0.0"):
+def start_server(port: int = 8081, host: str = "0.0.0.0"):
     import uvicorn
     print(f"\n  NorthHarv starting → http://localhost:{port}\n")
     uvicorn.run(app, host=host, port=port, log_level="info")

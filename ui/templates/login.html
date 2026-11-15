@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Sign in — NorthHarv</title>
+  <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v('css/style.css') }}">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%2322d3ee'/><stop offset='.55' stop-color='%2338bdf8'/><stop offset='1' stop-color='%23a78bfa'/></linearGradient></defs><path d='M32 3 58 17.5V46.5L32 61 6 46.5V17.5Z' fill='none' stroke='url(%23g)' stroke-width='4.5'/><path d='M32 17 Q34.2 29.8 45 32 Q34.2 34.2 32 47 Q29.8 34.2 19 32 Q29.8 29.8 32 17Z' fill='url(%23g)'/></svg>">
+  <style>
+    .login-shell {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 2rem 1rem;
+      position: relative;
+      z-index: 1;
+    }
+    .login-wrap { width: min(100%, 430px); }
+    .login-brand {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: .75rem;
+      margin-bottom: 1.45rem;
+      color: var(--fg);
+    }
+    .login-brand-mark {
+      width: 42px;
+      height: 42px;
+      filter: drop-shadow(0 0 12px rgba(88,166,255,.28));
+    }
+    .login-brand-name {
+      font-family: var(--font-display);
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -.03em;
+    }
+    .login-brand-name b { color: var(--primary-2); }
+    .login-card {
+      padding: 1.55rem;
+      background: linear-gradient(145deg, rgba(20,27,38,.94), rgba(10,14,22,.94));
+      border: 1px solid rgba(88,166,255,.26);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-lg), 0 0 0 1px rgba(57,208,216,.05), 0 0 48px rgba(88,166,255,.08);
+    }
+    .login-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: .38rem;
+      margin-bottom: .6rem;
+      color: var(--accent);
+      font-family: var(--font-mono);
+      font-size: .66rem;
+      font-weight: 700;
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+    .login-kicker::before {
+      content: '';
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--success);
+      box-shadow: 0 0 0 4px rgba(63,185,80,.12);
+    }
+    .login-title {
+      margin: 0;
+      color: var(--fg);
+      font-family: var(--font-display);
+      font-size: 1.55rem;
+      letter-spacing: -.035em;
+    }
+    .login-copy {
+      margin: .45rem 0 1.35rem;
+      color: var(--fg-2);
+      font-size: .82rem;
+      line-height: 1.6;
+    }
+    .login-field { margin-top: 1rem; }
+    .login-field label {
+      display: block;
+      margin-bottom: .4rem;
+      color: var(--fg-2);
+      font-size: .72rem;
+      font-weight: 650;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+    }
+    .login-field input {
+      width: 100%;
+      height: 43px;
+      padding: 0 .78rem;
+      color: var(--fg);
+      background: rgba(8,11,18,.74);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      outline: none;
+      font: inherit;
+      transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+    }
+    .login-field input::placeholder { color: var(--fg-3); }
+    .login-field input:hover { border-color: rgba(139,170,214,.28); }
+    .login-field input:focus {
+      border-color: var(--primary);
+      background: rgba(13,18,28,.96);
+      box-shadow: 0 0 0 3px rgba(88,166,255,.14);
+    }
+    .login-error,
+    .login-success {
+      display: flex;
+      gap: .55rem;
+      align-items: flex-start;
+      margin: 1rem 0 0;
+      padding: .65rem .72rem;
+      border-radius: var(--radius);
+      font-size: .78rem;
+      line-height: 1.45;
+    }
+    .login-error { color: #ffb4ad; background: rgba(248,81,73,.1); border: 1px solid rgba(248,81,73,.25); }
+    .login-success { color: #b8f3c0; background: rgba(63,185,80,.1); border: 1px solid rgba(63,185,80,.25); }
+    .login-submit {
+      width: 100%;
+      height: 43px;
+      margin-top: 1.25rem;
+      border: 0;
+      border-radius: var(--radius);
+      color: #06131c;
+      background: var(--grad-brand);
+      box-shadow: 0 8px 22px rgba(88,166,255,.2);
+      cursor: pointer;
+      font: 700 .82rem var(--font-sans);
+      letter-spacing: .02em;
+      transition: transform var(--t-fast) var(--ease), filter var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+    }
+    .login-submit:hover { filter: brightness(1.08); transform: translateY(-1px); box-shadow: 0 11px 28px rgba(88,166,255,.28); }
+    .login-submit:active { transform: translateY(0); }
+    .login-foot {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: .38rem;
+      margin-top: 1.05rem;
+      color: var(--fg-3);
+      font-family: var(--font-mono);
+      font-size: .63rem;
+      letter-spacing: .04em;
+    }
+    .login-foot svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+    @media (max-width: 480px) {
+      .login-card { padding: 1.25rem; }
+      .login-title { font-size: 1.35rem; }
+    }
+  </style>
+</head>
+<body>
+  <main class="login-shell">
+    <div class="login-wrap">
+      <div class="login-brand" aria-label="NorthHarv">
+        <svg class="login-brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+          <defs>
+            <linearGradient id="loginEdge" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#22d3ee"/><stop offset=".55" stop-color="#38bdf8"/><stop offset="1" stop-color="#a78bfa"/>
+            </linearGradient>
+          </defs>
+          <path d="M32 4 56 18v28L32 60 8 46V18Z" fill="rgba(8,14,24,.55)" stroke="url(#loginEdge)" stroke-width="2.8"/>
+          <circle cx="32" cy="32" r="18" fill="none" stroke="#38bdf8" stroke-opacity=".32"/>
+          <path d="M32 14 Q34 29.8 44.5 32 Q34 34.2 32 50 Q30 34.2 19.5 32 Q30 29.8 32 14Z" fill="url(#loginEdge)"/>
+        </svg>
+        <span class="login-brand-name">North<b>Harv</b></span>
+      </div>
+
+      <section class="login-card" aria-labelledby="login-title">
+        <div class="login-kicker">Protected console</div>
+        <h1 class="login-title" id="login-title">Sign in to NorthHarv</h1>
+        <p class="login-copy">Authenticate to access the intelligence dashboard, scan controls, exports, and live feeds.</p>
+
+        {% if logged_out %}
+          <div class="login-success" role="status">You have been signed out securely.</div>
+        {% endif %}
+        {% if error %}
+          <div class="login-error" role="alert">{{ error }}</div>
+        {% endif %}
+
+        <form action="/login" method="post" novalidate>
+          <input type="hidden" name="next" value="{{ next_url }}">
+          <input type="hidden" name="csrf_token" value="{{ request.session.get('login_csrf', '') }}">
+
+          <div class="login-field">
+            <label for="username">Administrator</label>
+            <input id="username" name="username" type="text" inputmode="text"
+                   autocomplete="username" autocapitalize="none" spellcheck="false"
+                   required autofocus>
+          </div>
+          <div class="login-field">
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password"
+                   autocomplete="current-password" required>
+          </div>
+          <button class="login-submit" type="submit">Authenticate securely</button>
+        </form>
+      </section>
+
+      <div class="login-foot">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.8" y="10.6" width="14.4" height="10.2" rx="2.2"/><path d="M8.2 10.6V7.8a3.8 3.8 0 0 1 7.6 0v2.8"/></svg>
+        Session protected · automatic timeout enabled
+      </div>
+    </div>
+  </main>
+</body>
+</html>

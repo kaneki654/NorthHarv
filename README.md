@@ -257,10 +257,53 @@ After full false-positive elimination passes, a scan of 23 254 real internet ban
 Start the web server:
 
 ```bash
-python run.py web --port 8080
+python run.py web --port 8081
 ```
 
-Open `http://localhost:8080` in your browser.
+Open `http://localhost:8081` in your browser.
+
+### Authentication and deployment hardening
+
+The web UI is protected by an administrator login before any dashboard, API,
+export, documentation, or WebSocket route is reachable. The requested initial
+administrator username is `kaneki`; the password is checked against a salted
+PBKDF2 verifier and is never stored in plaintext. Failed logins are throttled,
+sessions are signed, HttpOnly, SameSite=Strict, time-limited, and state-changing
+API requests require a CSRF token.
+
+For a real deployment, replace the initial verifier and provide a stable random
+session secret before starting the server:
+
+```bash
+# Run this locally and paste the printed verifier into the environment.
+python - <<'PY'
+from getpass import getpass
+from northharv.auth import hash_password
+print(hash_password(getpass('Admin password: ')))
+PY
+
+export NORTHHARV_ADMIN_USERNAME=kaneki
+export NORTHHARV_ADMIN_PASSWORD_HASH='pbkdf2_sha256$...'
+export NORTHHARV_SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
+export NORTHHARV_COOKIE_SECURE=1  # use when serving through HTTPS
+python run.py web --port 8081
+```
+
+When using the browser, the CSRF header is added automatically. API clients
+must first authenticate, retain the `northharv_session` cookie, and send the
+CSRF token from an authenticated page as `X-CSRF-Token` on POST, PUT, PATCH,
+and DELETE requests.
+
+For a Hostinger Linux VPS, [deploy_hostinger.sh](deploy_hostinger.sh) installs
+the virtual environment, creates the systemd service, performs a local health
+check, and can run `cloudflared` as a separate service when given a Tunnel
+token. Configure the Cloudflare published application route to
+`http://127.0.0.1:8081` before starting the tunnel.
+The installer reuses a saved token from `/etc/cloudflared/northharv.token`
+or the invoking user's `~/.config/northharv/cloudflare-tunnel.token`.
+Set `CLOUDFLARE_TUNNEL_TOKEN_FILE` to use another token file. Tokens are
+stored with restricted permissions and passed to the connector through a
+systemd credential file instead of a command-line argument.
 
 ### Pages
 
@@ -425,7 +468,7 @@ python run.py scan --cidr 10.0.0.0/8 --ports 22,80,443,8080
 python run.py daemon --interval 24
 
 # Start the web UI
-python run.py web --port 8080
+python run.py web --port 8081
 
 # Search the database from CLI
 python run.py query "product:nginx country:PH"

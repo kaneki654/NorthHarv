@@ -52,7 +52,39 @@ window.toast = toast;
   const original = window.fetch;
   let pending = 0;
 
+  function withCsrf(args) {
+    const input = args[0];
+    const init = args[1] || {};
+    const requestMethod = (typeof Request !== 'undefined' && input instanceof Request)
+      ? input.method : 'GET';
+    const method = String(init.method || requestMethod).toUpperCase();
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return args;
+
+    const tokenEl = document.querySelector('meta[name="csrf-token"]');
+    const token = tokenEl && tokenEl.content;
+    if (!token) return args;
+
+    try {
+      const requestUrl = new URL(
+        typeof input === 'string' ? input : input.url,
+        window.location.href
+      );
+      if (requestUrl.origin !== window.location.origin) return args;
+    } catch (_) {
+      return args;
+    }
+
+    const headers = new Headers(
+      init.headers || ((typeof Request !== 'undefined' && input instanceof Request)
+        ? input.headers : undefined)
+    );
+    headers.set('X-CSRF-Token', token);
+    args[1] = Object.assign({}, init, { headers });
+    return args;
+  }
+
   window.fetch = function (...args) {
+    args = withCsrf(args);
     pending++;
     bar.classList.add('on');
     const done = () => {

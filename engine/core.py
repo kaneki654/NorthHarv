@@ -63,7 +63,13 @@ HOT_PORTS     = {22, 80, 443, 3389, 8080, 8443}
 TLS_PORTS     = {443, 8443, 465, 993, 995, 990, 4443, 9443, 2376}
 PASSIVE_PORTS = {21, 22, 23, 25, 110, 143, 587, 3306, 6379, 11211, 27017,
                  1883, 5060, 5900, 9200}
-
+WEB_PORTS = {
+    80, 443, 2082, 2083, 3000, 4443, 5000, 5601,
+    7001, 7002, 8000, 8008, 8080, 8081, 8088,
+    8443, 8888, 9000, 9090, 9200, 9443, 10000,
+}
+TLS_PORTS |= {2083, 4443, 8443, 9443}
+PASSIVE_PORTS -= WEB_PORTS
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)-7s %(message)s",
                     datefmt="%H:%M:%S")
@@ -536,7 +542,29 @@ def _extract_cert_rich(der: bytes) -> Optional[TLSInfo]:
         return info
     except Exception:
         return None
-
+def _http_request(ip: str) -> bytes:
+    return (
+        f"GET / HTTP/1.0\r\nHost: {ip}\r\n"
+        "User-Agent: NorthHarv/1.0\r\n"
+        "Accept-Encoding: identity\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii")
+def _read_response(sock, limit: int = 65536) -> bytes:
+    data = bytearray()
+    deadline = time.monotonic() + TIMEOUT
+    while len(data) < limit:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sock.settimeout(remaining)
+        try:
+            chunk = sock.recv(min(4096, limit - len(data)))
+        except OSError:
+            break
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
 def grab_tls(ip: str, port: int) -> Tuple[str, Optional[TLSInfo]]:
     try:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -554,9 +582,9 @@ def grab_tls(ip: str, port: int) -> Tuple[str, Optional[TLSInfo]]:
         except Exception:
             pass
         banner = ""
-        try:
-            ssock.sendall(f"HEAD / HTTP/1.0\r\nHost: {ip}\r\n\r\n".encode())
-            banner = ssock.recv(2048).decode("latin-1", "ignore")
+        try
+            ssock.sendall(_http_request(ip))
+            banner = _read_response(ssock).decode("latin-1", "ignore")
         except Exception: pass
         ssock.close()
         tls = None
@@ -573,9 +601,12 @@ def grab_plain(ip: str, port: int) -> str:
         s = socket.create_connection((ip, port), timeout=TIMEOUT)
         s.settimeout(TIMEOUT)
         if port not in PASSIVE_PORTS:
-            try: s.sendall(f"HEAD / HTTP/1.0\r\nHost: {ip}\r\n\r\n".encode())
-            except Exception: pass
-        buf = b""
+            try:
+                s.sendall(_http_request(ip))
+            except OSError:
+                pass
+        limit = 65536 if port in WEB_PORTS else 4096
+        buf = _read_response(s, limit)
         try:
             while len(buf) < 4096:
                 c = s.recv(1024)
@@ -748,8 +779,8 @@ class GeoDB:
             i = bisect.bisect_right(self._s, n) - 1
             if i >= 0 and n <= self._e[i]:
                 r = self._r[i]
-                g.country_code = r[2] or g.country_code
-                g.country      = r[3] or g.country
+                g.country_code = g.country_code or r[2]
+                g.country      = g.country or r[3]
                 g.org          = r[4] or g.org
                 g.asn          = r[5] or g.asn
         return g
@@ -1267,13 +1298,13 @@ def discover_masscan(cidr, ports, nets, wait: int = 2, rate: int = 0):
             if allowed(ip, nets): found.append((ip, port))
     return found
 
-async def enrich_and_store(ip: str, port: int, round_id: int):
+async def enrich_and_store(ip: str, port: int, round_id: int, require_http: bool = False):
     banner, tls = await asyncio.to_thread(grab_banner, ip, port)
     fp = fingerprint(banner, port)
-    svc = Service(ip=ip, port=port, banner=banner[:8192],
-                  tls=tls, scan_round=round_id, **{k: fp[k] for k in
-                  ("service_name","product","version","extrainfo",
-                   "http_title","http_server","cpe")})
+    if require_http and not fp["https_status"]:
+        return None
+    saved_banner = (re.split(r"\r?\n\r?\n", banner, maxsplit=1)[0] if fp["http_status"] else banner)
+    svc = Service(ip=ip, port=port, banner=saved_banner[:8192], tls=tls, scan_round=rount_id)
     if GEO: svc.geo = GEO.lookup(ip)
     if CVE:
         svc.cves, svc.kev, svc.cvss_max, svc.epss_max = CVE.match(svc)
@@ -1292,8 +1323,8 @@ async def enrich_and_store(ip: str, port: int, round_id: int):
     svc.hostname = dns.get("hostname", "")
     svc.domain = dns.get("domain", "")
     svc.techs = tech_names(detect_technologies(
-        banner=svc.banner, body=svc.banner, headers=headers_str))
-    svc.waf = detect_waf(headers_str, svc.banner)
+        body=banner, headers=headers_str))
+    svc.waf = detect_waf(headers_str, banner)
     svc.cloud_provider = detect_cloud(
         ip, (svc.geo.org if svc.geo else ""), svc.banner)
     svc.tags = compute_auto_tags(
@@ -1305,8 +1336,8 @@ async def enrich_and_store(ip: str, port: int, round_id: int):
         svc.hassh = compute_hassh(_ssh_banner, kex)
     if svc.tls is not None:
         svc.jarm = await asyncio.to_thread(jarm_fingerprint, ip, port)
-    if port in (80, 443, 8080, 8443) and svc.service_name in ("http", "https", ""):
-        scheme = "https" if port in (443, 8443) or svc.tls else "http"
+    if svc.http_status:
+        scheme = "https" if svc.tls or port in TLS_PORTS else "http"
         svc.icon_hash = await asyncio.to_thread(
             fetch_icon_hash, f"{scheme}://{ip}:{port}")
 

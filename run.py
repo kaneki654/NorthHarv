@@ -4,7 +4,7 @@ NorthHarv — Advanced Cyberspace Intelligence Platform
 Entry point for both CLI and web UI modes.
 
 Usage:
-  python run.py web [--port 8080]       Start the web UI
+  python run.py web [--port 8081]       Start the web UI
   python run.py init                    Initialize database
   python run.py sync-feeds              Sync NVD + CISA KEV + EPSS feeds
   python run.py scan --cidr X           Run a scan
@@ -51,7 +51,7 @@ def main():
     cmd = args[0]
 
     if cmd == "web":
-        port = 8080
+        port = 8081
         host = "0.0.0.0"
         for i, a in enumerate(args[1:], 1):
             if a in ("--port", "-p") and i < len(args):

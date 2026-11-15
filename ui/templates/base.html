@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
+  <meta name="csrf-token" content="{{ request.session.get('csrf_token', '') }}">
   <title>{% block title %}NorthHarv{% endblock %} — Cyberspace Intelligence</title>
   <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v('css/style.css') }}">
   <link rel="stylesheet" href="/static/css/tutorial.css?v={{ asset_v('css/tutorial.css') }}">
@@ -169,6 +170,16 @@
         <svg class="icon"><use href="#i-command"/></svg>
         <kbd class="kbd">K</kbd>
       </button>
+      <div class="nav-auth">
+        <span class="nav-user" title="Authenticated administrator">
+          <svg class="icon"><use href="#i-shield-check"/></svg>
+          <span>{{ request.session.get('username', 'admin') }}</span>
+        </span>
+        <form action="/logout" method="post" class="nav-logout-form">
+          <input type="hidden" name="csrf_token" value="{{ request.session.get('csrf_token', '') }}">
+          <button type="submit" class="nav-logout">Sign out</button>
+        </form>
+      </div>
     </div>
   </nav>
 
