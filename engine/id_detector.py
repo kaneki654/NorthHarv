@@ -44,7 +44,7 @@ class EngineConfig:
     enable_entropy_scan: bool = False
     entropy_threshold_bits_per_char: float = 3.8
     min_secret_length: int = 16
-    min_confidence_to_report: float = 0.35
+    min_confidence_to_report: float = 0.0
     min_confidence_to_available: float = 0.55
     dedupe_window_seconds: int = 300
     redaction_keep_prefix: int = 4
@@ -698,6 +698,7 @@ def _card_grouping_valid(raw: str) -> bool:
     return True
 
 
+
 def _validate_candidate(
     cand: RawCandidate,
     full_text: str = "",
@@ -719,7 +720,7 @@ def _validate_candidate(
         return (0.25, 0.0) if _luhn_valid(cand.raw_value) else (0.0, 0.30)
     if cand.rule_id == "SEC_ENTROPY" and _shannon_entropy(cand.raw_value) >= 4.0:
         return 0.10, 0.0
-    return 0.0, 0.0
+    return 0.35, 0.0
 
 
 _SEVERITY_BASE = {

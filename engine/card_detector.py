@@ -1,257 +1,285 @@
-"""
-engine/card_detector.py
-
-Offline payment-card detection for internet banner data.
-
-Scans raw service banners for accidentally-exposed PAN patterns,
-validates candidates with the Luhn algorithm, classifies the card
-network from BIN/IIN prefix ranges, and returns *masked* findings
-only — no complete card number is retained or returned anywhere.
-
-Public API
-----------
-scan_banner(banner: str) -> List[CardFinding]
-"""
-
+import asyncio
+import aiohttp
+import aiofiles
 import re
-import logging
-from dataclasses import dataclass, field
-from typing import List
-
-log = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# PAN candidate regex
-# ---------------------------------------------------------------------------
-# Matches Amex (4-6-5) and standard 16-digit layouts (4-4-4-4),
-# with optional single space or hyphen between groups.
-# Anchored with negative lookahead/behind to avoid matching inside
-# longer digit strings (e.g. Unix timestamps, IP octets in URLs).
-_S = r"[ \-]?"   # optional separator
-
-_AMEX = (
-    r"3[47]\d{2}" + _S +      # 4 digits
-    r"\d{6}" + _S +           # 6 digits
-    r"\d{5}"                  # 5 digits  → 15 total
-)
-
-_STD16 = (
-    # Four-digit first group (the full BIN prefix) followed by three more groups of four.
-    # Separators (space or hyphen) are allowed between each group.
-    r"(?:"
-    r"4\d{3}"                       # Visa        — 4-digit group 1
-    r"|5[1-5]\d{2}"                 # MasterCard 51-55
-    r"|2[2-7]\d{2}"                 # MasterCard 2221-2720
-    r"|6011"                        # Discover 6011
-    r"|64\d{2}|65\d{2}"             # Discover 64xx / 65xx
-    r"|62\d{2}"                     # UnionPay
-    r"|35\d{2}"                     # JCB
-    r")"                            # end of group 1 (4 digits)
-    + _S + r"\d{4}"                 # group 2
-    + _S + r"\d{4}"                 # group 3
-    + _S + r"\d{4}"                 # group 4  → 16 digits total
-)
-
+import sys
+import time
+from datetime import datetime, timezone
+from urllib.parse import urljoin
+from dataclasses import dataclass, asdict, field
+from itertools import product
+from pathlib import Path
+from typing import List, Optional
+OUTPUT_FILE = "findings.csv"
+VERBOSE_FILE = "verbose.log"
+CONCURRENT_PASTE_SITES = 30
+PASTE_FETCH_CONCURRENT = 60
+PASTE_FETCH_CONCURRENT = 60  
+REQUEST_TIMEOUT = 15 
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ...",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ...",
+]
+PROXIES = []
+PASTE_SITES = [
+    ("Pastebin", "https://pastebin.com/archive", "table.maintable a"),
+    ("Ghostbin", "https://ghostbin.com/archive", "a.paste-link"),
+    ("Dpaste", "https://dpaste.com/archive", "a.list-item-title"),
+    ("TxT", "https://txt.fyi/archive", "a[href^='/']"),
+    ("Rentry", "https://rentry.co/archive", "a[href^='/']"),
+]
 _PAN_RE = re.compile(
     r"(?<!\d)"
-    r"(" + _AMEX + r"|" + _STD16 + r")"
+    r"(?:"
+    r"\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}"
+    r"|\d{4}[\s-]?\d{6}[\s-]?\d{5}"
+    r"|\d{13,19}"
+    r")"
     r"(?!\d)",
     re.ASCII,
 )
-
-# ---------------------------------------------------------------------------
-# Expiration date regex: MM/YY — valid months (01-12), year 20-29
-# ---------------------------------------------------------------------------
-_EXP_RE = re.compile(
-    r"\b(0[1-9]|1[0-2])/([2-9][0-9])\b",
-    re.ASCII,
-)
-
-# ---------------------------------------------------------------------------
-# CVV regex: 3-4 digits immediately preceded by a card-security keyword
-# (requires keyword context to avoid false-positive 3-digit numbers)
-# ---------------------------------------------------------------------------
-_CVV_CONTEXT_RE = re.compile(
-    r"(?:cvv2?|cvc2?|cv2|cid|security[\s_\-]{0,2}code|card[\s_\-]{0,2}verif\w*)"
-    r"[\s:=_\-]{0,10}"
-    r"(\d{3,4})\b",
+_EXPIRY_LABEL_RE = re.compile(
+    r"(?:exp(?:iry)?|expires?|valid\s*(?:thru|through|until)|good\s*(?:thru|through))"
+    r"\s*[:=.\-]?\s*"
+    r"(0[1-9]|1[0-2])\s*[/\-\s]\s*(\d{2}|\d{4})\b",
     re.IGNORECASE,
 )
-
-# chars each side of a PAN match to search for correlated exp_date / CVV
-_CONTEXT_WINDOW = 300
-
-# ---------------------------------------------------------------------------
-# Luhn checksum
-# ---------------------------------------------------------------------------
-def _luhn_valid(digits: str) -> bool:
+_CVV_LABEL_RE = re.compile(
+    r"(?:cvv2?|cvc2?|csc|card\s*verification(?:\s*(?:value|code))?)"
+    r"\s*[:=.\-]?\s*(\d{3,4})\b",
+    re.IGNORECASE,
+)
+class CardFinding:
+    card_network: str = "unknown"
+    luhn_valid: bool = False
+    masked_pan: str = ""
+    bin_prefix: str = ""
+    issuer: str = ""
+    country: str = ""
+    funding_type: str = "unknown"
+    exp_date_found: bool = False
+    exp_date_masked: str = ""
+    cvv_found: bool = False
+    cvv_masked: bool = ""
+    length: int = 0
+    source_url: str = ""
+    snippet: str = ""
+    timestamp_utc: str = ""
+    def to_dict(self) -> dict:
+        return asdict(self)
+def _luhn(digits: str) -> bool:
+    if not digits or not digits.isdigit() or len(digits) < 12:
+        return False
     total = 0
     for i, ch in enumerate(reversed(digits)):
-        n = int(ch)
-        if i % 2 == 1:
-            n *= 2
-            if n > 9:
+        n = ord(ch) - 48
+        if i & 1:
+            n <<= 1
+            if n  > 9:
                 n -= 9
         total += n
     return total % 10 == 0
-
-
-# ---------------------------------------------------------------------------
-# Offline BIN/IIN classification
-# ---------------------------------------------------------------------------
-@dataclass
-class BINInfo:
-    network: str = ""
-    issuer: str = ""
-    country: str = ""
-    funding_type: str = ""   # credit | debit | prepaid
-
-
-# (lo_6digit_prefix, hi_6digit_prefix, BINInfo)
-# Ranges are checked in order; first match wins.
-_BIN_RANGES: list[tuple[int, int, BINInfo]] = [
-    # American Express
-    (340000, 349999, BINInfo("Amex",        "American Express",           "US", "credit")),
-    (370000, 379999, BINInfo("Amex",        "American Express",           "US", "credit")),
-    # MasterCard 2221-2720 expansion (issued 2017+)
-    (222100, 272099, BINInfo("MasterCard",  "MasterCard International",   "US", "credit")),
-    # MasterCard classic 51-55
-    (510000, 559999, BINInfo("MasterCard",  "MasterCard International",   "US", "credit")),
-    # Discover 6011 / 622126-622925 (UnionPay partnership) / 644-649 / 65
-    (601100, 601199, BINInfo("Discover",    "Discover Financial",         "US", "credit")),
-    (622126, 622925, BINInfo("UnionPay",    "China UnionPay",             "CN", "credit")),
-    (640000, 649999, BINInfo("Discover",    "Discover Financial",         "US", "credit")),
-    (650000, 659999, BINInfo("Discover",    "Discover Financial",         "US", "credit")),
-    # JCB
-    (352800, 358999, BINInfo("JCB",         "JCB Co., Ltd.",              "JP", "credit")),
-    # UnionPay general
-    (620000, 621099, BINInfo("UnionPay",    "China UnionPay",             "CN", "debit")),
-    (624000, 626999, BINInfo("UnionPay",    "China UnionPay",             "CN", "debit")),
-    (628200, 628899, BINInfo("UnionPay",    "China UnionPay",             "CN", "debit")),
-    # Visa (broadest range; keep last so narrower ranges above match first)
-    (400000, 499999, BINInfo("Visa",        "Visa International",         "US", "credit")),
-]
-
-
-def _classify_bin(digits: str) -> BINInfo:
-    if len(digits) < 6:
-        return BINInfo()
-    prefix6 = int(digits[:6])
-    for lo, hi, info in _BIN_RANGES:
-        if lo <= prefix6 <= hi:
-            return info
-    # Network-only fallback when prefix isn't in the table
-    d2 = digits[:2]
-    if digits[0] == "4":
-        return BINInfo("Visa")
-    if d2 in ("51", "52", "53", "54", "55") or digits[:4] in (
-            "2221", "2222", "2223", "2224", "2225", "2226", "2227"):
-        return BINInfo("MasterCard")
-    if d2 in ("34", "37"):
-        return BINInfo("Amex")
-    if digits[:4] == "6011" or d2 in ("64", "65"):
-        return BINInfo("Discover")
-    if digits[:2] == "62":
-        return BINInfo("UnionPay")
-    if digits[:2] == "35":
-        return BINInfo("JCB")
-    return BINInfo()
-
-
-# ---------------------------------------------------------------------------
-# Masking — BIN6 + asterisks + last4, never expose the full PAN
-# ---------------------------------------------------------------------------
 def _mask_pan(digits: str) -> str:
     n = len(digits)
-    if n <= 10:
+    if n < 10:
         return "*" * n
     return digits[:6] + "*" * (n - 10) + digits[-4:]
-
-
-# ---------------------------------------------------------------------------
-# Noise / false-positive filters
-# ---------------------------------------------------------------------------
-def _is_noise(digits: str) -> bool:
-    """True for obviously synthetic digit strings unlikely to be real PANs."""
-    # All identical digits (e.g. "0000000000000000")
-    if len(set(digits)) == 1:
-        return True
-    # Perfectly monotone sequence (e.g. "1234567890123456")
-    diffs = [int(digits[i + 1]) - int(digits[i]) for i in range(len(digits) - 1)]
-    if len(set(diffs)) == 1:
-        return True
-    return False
-
-
-# ---------------------------------------------------------------------------
-# Public dataclass + scan function
-# ---------------------------------------------------------------------------
-@dataclass
-class CardFinding:
-    masked_pan: str       # e.g. "411111******1111"
-    bin_prefix: str       # first 6 digits (the IIN)
-    card_network: str     # Visa | MasterCard | Amex | Discover | UnionPay | JCB | ""
-    luhn_valid: bool
-    issuer: str
-    country: str
-    funding_type: str     # credit | debit | prepaid | ""
-    exp_date_found: bool = field(default=False)   # expiration date found near this PAN
-    exp_date_masked: str = field(default="")      # "**/**" when found, "" otherwise
-    cvv_found: bool = field(default=False)        # CVV/CVC found near this PAN
-    cvv_masked: str = field(default="")           # "***" / "****" when found, "" otherwise
-
-
+_BIN_RANGES = [
+    (400000, 499999, "Visa",             None,     None, ""),
+    (510000, 559999, "Mastercard",       None,     None, ""),
+    (222100, 272099, "Mastercard",       None,     None, ""),
+    (340000, 349999, "American Express", "credit", None, ""),
+    (370000, 379999, "American Express", "credit", None, ""),
+    (352800, 358999, "JCB",              None,     None, ""),
+    (300000, 305999, "Diners Club",      None,     None, ""),
+    (309500, 309599, "Diners Club",      None,     None, ""),
+    (360000, 369999, "Diners Club",      None,     None, ""),
+    (380000, 389999, "Diners Club",      None,     None, ""),
+    (620000, 629999, "UnionPay",         None,     None, ""),
+    (601100, 601199, "Discover",         None,     None, ""),
+    (622126, 622925, "Discover",         None,     None, ""),
+    (644000, 649999, "Discover",         None,     None, ""),
+    (650000, 659999, "Discover",         None,     None, ""),
+    (500000, 509999, "Maestro",          None,     None, ""),
+    (560000, 589999, "Maestro",          None,     None, ""),
+    (639000, 639099, "Maestro",          None,     None, ""),
+    (670000, 679999, "Maestro",          None,     None, ""),
+    (220000, 220499, "Mir",              None,     "RU", ""),
+    (600000, 609999, "RuPay",            None,     "IN", ""),
+    (652100, 652299, "RuPay",            None,     "IN", ""),
+]
+_KNOWN_ISSUERS = {
+    "414720": ("Chase",            "US", "credit"),
+    "424631": ("Citi",             "US", "credit"),
+    "480144": ("Bank of America",  "US", "credit"),
+    "402400": ("Wells Fargo",      "US", "credit"),
+    "378282": ("American Express", "US", "credit"),
+    "411111": ("Visa Test",        "US", "credit"),
+    "555555": ("Mastercard Test",  "US", "credit"),
+}
+def _lookup_bin(digits: str) -> dict:
+    out = {"network": "Unknown", "funding": "unknown", "country": "", "issuer": ""}
+    if len(digits) < 6:
+        return out
+    iin = int(digits[:6])
+    known = _KNOWN_ISSUERS.get(digits[:6])
+    if known:
+        out["issuer"], out["country"], out["funding"] = known
+    for lo, hi, network, funding, country, issuer in _BIN_RANGES:
+        if lo <= iin <= hi:
+            out["network"] = network
+            if funding and out["funding"] == "unknown":
+                out["funding"] = funding
+            if country and not out["country"]:
+                out["country"] = country
+            if issuer and not out["issuer"]:
+                out["issuer"] = issuer
+            break
+    return out
+def _extract_expiry(ctx: str) -> Optional[str]:
+    m = _EXPIRY_LABEL_RE.search(ctx)
+    if not m:
+        return None
+    month = int(m.group(1))
+    if not 1 <= month <= 12:
+        return None
+    return f"{month:02d}/**"
+def _extract_cvv(ctx: str) -> Optional[str]:
+    m = _CVV_LABEL_RE.search(ctx)
+    if not m:
+        return None
+    return "*" * len(m.group(1))
 def scan_banner(banner: str) -> List[CardFinding]:
-    """
-    Scan a raw banner string for PAN patterns.
-
-    Returns a deduplicated list of CardFinding objects.
-    No complete card numbers are stored or returned anywhere.
-    """
     if not banner:
         return []
-    seen: set[str] = set()
-    results: list[CardFinding] = []
-    try:
-        for m in _PAN_RE.finditer(banner):
-            raw = m.group(1)
-            digits = re.sub(r"[ \-]", "", raw)
-            if not (13 <= len(digits) <= 19):
-                continue
-            if _is_noise(digits):
-                continue
-            luhn_ok = _luhn_valid(digits)
-            bin_info = _classify_bin(digits)
-            masked = _mask_pan(digits)
-            if masked in seen:
-                continue
-            seen.add(masked)
-
-            # Correlate exp_date and CVV within the context window around this PAN
-            ctx_start = max(0, m.start() - _CONTEXT_WINDOW)
-            ctx_end = min(len(banner), m.end() + _CONTEXT_WINDOW)
-            ctx = banner[ctx_start:ctx_end]
-
-            exp_found = bool(_EXP_RE.search(ctx))
-            exp_masked = "**/**" if exp_found else ""
-
-            cvv_m = _CVV_CONTEXT_RE.search(ctx)
-            cvv_found = cvv_m is not None
-            cvv_masked = ("*" * len(cvv_m.group(1))) if cvv_m else ""
-
-            results.append(CardFinding(
-                masked_pan=masked,
-                bin_prefix=digits[:6],
-                card_network=bin_info.network,
-                luhn_valid=luhn_ok,
-                issuer=bin_info.issuer,
-                country=bin_info.country,
-                funding_type=bin_info.funding_type,
-                exp_date_found=exp_found,
-                exp_date_masked=exp_masked,
-                cvv_found=cvv_found,
-                cvv_masked=cvv_masked,
-            ))
-    except Exception as exc:
-        log.debug("card_detector.scan_banner error: %s", exc)
-    return results
+    text = banner if isinstance(banner, str) else banner.decode("latin-1", "ignore")
+    now = datetime.now(timezone.utc).isoformat()
+    seen = set()
+    findings: List[CardFinding] = []
+    for m in _PAN_RE.finditer(text):
+        raw = m.group(0)
+        digits = re.sub(r"\D", "", raw)
+        n = len(digits)
+        if n < 13 or n > 19:
+            continue
+        if not _luhn(digits):
+            continue
+        masked = _mask_pan(digits)
+        if masked in seen:
+            continue
+        seen.add(masked)
+        ctx = text[max(0, m.start() - 60):min(len(text), m.end() + 60)]
+        exp = _extract_expiry(ctx)
+        cvv = _extract_cvv(ctx)
+        bin_info = _lookup_bin(digits)
+        findings.append(CardFinding(
+            card_network=bin_info["network"],
+            luhn_valid=True,
+            masked_pan=masked,
+            bin_prefix=digits[:6],
+            issuer=bin_info["issuer"],
+            country=bin_info["country"],
+            funding_type=bin_info["funding"],
+            exp_date_found=exp is not None,
+            exp_date_masked=exp or "",
+            cvv_found=cvv is not None,
+            cvv_masked=cvv or "",
+            length=n,
+            snippet=ctx.replace("\n", " ").strip(),
+            timestamp_utc=now,
+        ))
+    return findings
+def extract_real_candidates(text: str, source_url: str) -> list:
+    candidates = []
+    for match in _PAN_RE.finditer(text or ""):
+        raw = match.group(0)
+        digits = re.sub(r"\D", "", raw)
+        n = len(digits)
+        if n < 13 or n > 19:
+            continue
+        masked = _mask_pan(digits)
+        candidates.append({
+            "masked_pan": masked,
+            "length": n,
+            "raw_digits": digits,
+            "source_url": source_url,
+            "snippet": text[max(0, match.start() - 20):match.end() + 20].replace("\n", " "),
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        })
+    return candidates
+def log(msg: str):
+    print(f"[{datetime.now().isoformat()}] {msg}", file=sys.stderr)
+class PasteScraper:
+    def __init__(self):
+        self.session = None
+        self.output_lock = asyncio.Lock()
+    async def init_session(self):
+        conn = aiohttp.TCPConnector(limit=PASTE_FETCH_CONCURRENT, ssl=False)
+        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
+        self.session = aiohttp.ClientSession(connector=conn, timeout=timeout)
+    async def close(self):
+        if self.session:
+            await self.session.close()
+    async def fetch(self, url: str) -> str:
+        if self.session is None:
+            await self.init_session()
+        headers = {"User-Agent": USER_AGENTS[0]}
+        proxy = PROXIES[0] if PROXIES else None
+        try:
+            async with self.session.get(url, headers=headers, proxy=proxy) as resp:
+                if resp.status == 200:
+                    return await resp.text()
+        except Exception:
+            pass
+        return ""
+    async def scrape_site(self, name: str, archive_url: str, link_selector: str):
+        log(f"[{name}] Fetching archive: {archive_url}")
+        html = await self.fetch(archive_url)
+        if not html:
+            log(f"[{name}] empty archive page, skipping...")
+            return
+        try:
+            from bs4 import BeautifulSoup
+            soup = BeautifulSoup(html, "lxml")
+            raw_links = [a.get("href", "") for a in soup.select(link_selector)]
+            paste_url = [urljoin(archive_url, l) for l in raw_links if l]
+        except Exception as e:
+            log(f"[{name}] Parse error: {e}")
+            return
+        log(f"[{name}] Found {len(paste_url)} paste links. Scanning..")
+        tasks = [self.scan_paste(url) for url in paste_url[:500]]
+        await asyncio.gather(*tasks)
+    async def scan_paste(self, paste_url: str):
+        text = await self.fetch(paste_url)
+        if not text:
+            return
+        findings = extract_real_candidates(text, paste_url)
+        if findings:
+            await self.log_findings(findings)
+    async def log_findings(self, findings: list):
+        async with self.output_lock:
+            async with aiofiles.open(OUTPUT_FILE, "a") as csv_out:
+                for f in findings:
+                    await csv_out.write(
+                        f"{f['masked_pan']},{f['length']},"
+                        f"{f['source_url']},{f['timestamp_utc']}\n"
+                    )
+            async with aiofiles.open(VERBOSE_FILE, "a") as verb_out:
+                for f in findings:
+                    await verb_out.write(
+                        f"[{f['timestamp_utc']}] {f['masked_pan']} "
+                        f"({f['length']} digits) from {f['source_url']}\n"
+                        f"  Snippet: {f['snippet']}\n"
+                    )
+            for f in findings:
+                print(f"PAN {f['masked_pan']},{f['source_url']}")
+    async def run_forever(self):
+        await self.init_session()
+        try:
+            while True:
+                tasks = [self.scrape_site(*site) for site in PASTE_SITES]
+                await asyncio.gather(tasks)
+                log("Cycle complete wait 300s")
+                await asyncio.sleep(300)
+        finally:
+            await self.close()

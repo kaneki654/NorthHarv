@@ -575,7 +575,22 @@ async def api_host(ip: str):
         "WHERE h.ip=? ORDER BY h.port", (ip,))
     if not rows:
         raise HTTPException(404, "Host not found")
-    return [_enrich_row(r) for r in rows]
+    ports = [_enrich_row(r) for r in rows]
+    ids = sorted({c for p in ports for c in p["cves_list"]})
+    metadata = {}
+    # A host maximum is not the score of every advisory on that host.
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        placeholders = ','.join('?' for _ in chunk)
+        for item in _db_dict(
+            f"SELECT c.cve_id, MAX(c.cvss) AS cvss, e.score AS epss "
+            f"FROM cve c LEFT JOIN epss e ON e.cve_id=c.cve_id "
+            f"WHERE c.cve_id IN ({placeholders}) GROUP BY c.cve_id", chunk,
+        ):
+            metadata[item["cve_id"]] = item
+    for port in ports:
+        port["cve_details"] = {c: metadata[c] for c in port["cves_list"] if c in metadata}
+    return ports
 
 
 @app.get("/api/host/{ip}/{port}/history")

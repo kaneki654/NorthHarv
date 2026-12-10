@@ -229,7 +229,6 @@ CPE_MAP = {
     "dropbear":     ("matt_johnston", "dropbear_ssh"),
     "nginx":        ("nginx", "nginx"),
     "apache":       ("apache", "http_server"),
-    "httpd":        ("apache", "http_server"),
     "iis":          ("microsoft", "internet_information_services"),
     "microsoft-iis":("microsoft", "internet_information_services"),
     "lighttpd":     ("lighttpd", "lighttpd"),
@@ -281,6 +280,11 @@ def _cpe_for(product: str, version: str) -> Optional[str]:
     if not vendor: return None
     v = version if version else "*"
     return f"cpe:2.3:a:{vendor}:{prod}:{v}:*:*:*:*:*:*:*"
+
+
+def cve_sort_key(cve_id: str) -> Tuple[int, int]:
+    match = re.fullmatch(r"CVE-(\d{4})-(\d{4,})", cve_id or "", re.I)
+    return (int(match[1]), int(match[2])) if match else (0, 0)
 
 def _http_fields(b: str) -> Tuple[str, str]:
     title, server = "", ""
@@ -582,7 +586,7 @@ def grab_tls(ip: str, port: int) -> Tuple[str, Optional[TLSInfo]]:
         except Exception:
             pass
         banner = ""
-        try
+        try:
             ssock.sendall(_http_request(ip))
             banner = _read_response(ssock).decode("latin-1", "ignore")
         except Exception: pass
@@ -836,7 +840,8 @@ def _parse_nvd_year(path: str) -> List[Tuple]:
     for item in data.get("cve_items") or data.get("vulnerabilities") or []:
         cve = item.get("cve", item)
         cve_id = cve.get("id", "")
-        if not cve_id: continue
+        if not cve_sort_key(cve_id)[0] or cve.get("vulnStatus", "").lower() == "rejected":
+            continue
         desc = ""
         for d in cve.get("descriptions", []):
             if d.get("lang") == "en": desc = d.get("value", ""); break
@@ -845,52 +850,83 @@ def _parse_nvd_year(path: str) -> List[Tuple]:
         for cfg in cve.get("configurations", []) or []:
             for node in cfg.get("nodes", []) or []:
                 for cm in node.get("cpeMatch", []) or []:
+                    # Environment/non-vulnerable CPEs are not affected products.
+                    if cm.get("vulnerable") is not True:
+                        continue
                     vp = _cpe_parts(cm.get("criteria", ""))
                     if not vp: continue
                     v, p = vp
-                    key = (v, p, cm.get("versionStartIncluding"),
-                           cm.get("versionStartExcluding"),
-                           cm.get("versionEndIncluding"),
-                           cm.get("versionEndExcluding"))
+                    bounds = [cm.get(k) for k in (
+                        "versionStartIncluding", "versionStartExcluding",
+                        "versionEndIncluding", "versionEndExcluding")]
+                    if not any(bounds):
+                        fields = re.split(r"(?<!\\):", cm.get("criteria", ""))
+                        version = fields[5] if len(fields) > 5 else ""
+                        if version == "*":
+                            bounds[0] = "0"
+                        elif version and version != "-":
+                            bounds[0] = bounds[2] = version.replace("\\", "")
+                        else:
+                            continue
+                    key = (v, p, *bounds)
                     if key in seen: continue
                     seen.add(key)
-                    rows.append((cve_id, v, p,
-                                 cm.get("versionStartIncluding"),
-                                 cm.get("versionStartExcluding"),
-                                 cm.get("versionEndIncluding"),
-                                 cm.get("versionEndExcluding"),
-                                 cvss, desc[:500]))
+                    rows.append((cve_id, v, p, *bounds, cvss, desc[:500]))
     return rows
 
 def sync_nvd(years: List[int], force: bool) -> None:
+    years = sorted(set(years))
+    if not years:
+        raise ValueError("Select at least one CVE Year")
     os.makedirs(NVD_CACHE_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("DROP TABLE IF EXISTS cve")
-    conn.execute("""CREATE TABLE cve (
-        cve_id TEXT, vendor TEXT, product TEXT,
-        version_start_incl TEXT, version_start_excl TEXT,
-        version_end_incl TEXT, version_end_excl TEXT,
-        cvss REAL, description TEXT)""")
-    conn.execute("CREATE INDEX idx_cve_prod ON cve(product)")
-    conn.execute("CREATE INDEX idx_cve_vend ON cve(vendor)")
     all_rows = []
-    for y in years:
-        url  = f"{NVD_FEED_BASE}/CVE-{y}.json.xz"
-        dest = os.path.join(NVD_CACHE_DIR, f"CVE-{y}.json.xz")
-        if force or not os.path.exists(dest) or \
-           (time.time() - os.path.getmtime(dest)) > 86400:
-            log.info("downloading %s", url)
-            if not _download(url, dest): continue
+    for year in years:
+        dest = os.path.join(NVD_CACHE_DIR, f"CVE-{year}.json.xz")
+        url = f"{NVD_FEED_BASE}/CVE-{year}.json.xz"
+        if force or not os.path.exists(dest) or (time.time() - os.path.getmtime(dest) > 86400):
+            temp = dest + ".part.xz"
+            if not _download(url, temp):
+                raise RuntimeError(f"CVE-{year} download failed; database unchanged")
+            rows = _parse_nvd_year(temp)
+            if not rows:
+                raise RuntimeError(f"CVE-{year} archive invalid or empty; " "database unchanged")
+            os.replace(temp, dest)
         else:
-            log.info("using cached %s", dest)
-        all_rows.extend(_parse_nvd_year(dest))
-    if all_rows:
-        conn.executemany("INSERT INTO cve VALUES (?,?,?,?,?,?,?,?,?)", all_rows)
+            rows = _parse_nvd_year(dest)
+        if not rows:
+            raise RuntimeError(f"CVE-{year} parsed no match rows; database unchanged")
+        all_rows.extend(rows)
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS cve (
+                cve_id TEXT, vendor TEXT, product TEXT,
+                version_start_incl TEXT, version_start_excl TEXT,
+                version_end_incl TEXT, version_end_excl TEXT,
+                cvss REAL, description TEXT
+            )
+        """)
+        conn.executemany(
+            "DELETE FROM cve WHERE cve_id LIKE ?",
+            [(f"CVE-{year}-%",) for year in years],
+        )
+        conn.executemany(
+            "INSERT INTO cve VALUES (?,?,?,?,?,?,?,?,?)",
+            all_rows,
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cve_prod ON cve(product)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cve_vend ON cve(vendor)"
+        )
         conn.commit()
-    n = conn.execute("SELECT COUNT(*) FROM cve").fetchone()[0]
-    log.info("cve table: %d rows", n)
-    conn.close()
-
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 def sync_kev() -> None:
     os.makedirs(NVD_CACHE_DIR, exist_ok=True)
     dest = os.path.join(NVD_CACHE_DIR, "kev.json")
@@ -946,17 +982,27 @@ def _vtuple(v: str) -> Tuple:
 
 def _vrange(ver, si, se, ei, ee) -> bool:
     if not ver: return False
-    v = _vtuple(ver)
-    if si and v < _vtuple(si): return False
-    if se and v <= _vtuple(se): return False
-    if ei and v > _vtuple(ei): return False
-    if ee and v >= _vtuple(ee): return False
+    # Exact vendor versions can be compared literally. Do not guess the order
+    # of arbitrary vendor suffixes (OpenSSL letters, distro revisions, etc.).
+    versions = [str(x) for x in (ver, si, se, ei, ee) if x]
+    if not all(re.fullmatch(r"\d+(?:\.\d+)*", x) for x in versions):
+        return bool(si and ei and si == ei and not se and not ee
+                    and str(ver).lower() == str(si).lower())
+    width = max(len(_vtuple(x)) for x in versions)
+    def key(value):
+        parts = _vtuple(value)
+        return parts + (0,) * (width - len(parts))
+    v = key(ver)
+    if si and v < key(si): return False
+    if se and v <= key(se): return False
+    if ei and v > key(ei): return False
+    if ee and v >= key(ee): return False
     return True
 
 class CveDB:
     def __init__(self):
         self.rows: List[Tuple] = []
-        self._by_product: Dict[str, List[int]] = {}
+        self._by_cpe: Dict[Tuple[str, str], List[int]] = {}
         self.kev: set = set()
         self.epss: Dict[str, float] = {}
         try:
@@ -976,33 +1022,40 @@ class CveDB:
         except Exception as e:
             log.warning("CveDB: %s (run `sync-feeds`)", e); return
         for i, r in enumerate(self.rows):
-            self._by_product.setdefault(r[2], []).append(i)
+            self._by_cpe.setdefault(((r[1] or "").lower(), (r[2] or "").lower()), []).append(i)
         log.info("CveDB: %d CVE rows, %d products, %d KEV, %d EPSS",
-                 len(self.rows), len(self._by_product), len(self.kev), len(self.epss))
+                 len(self.rows), len(self._by_cpe), len(self.kev), len(self.epss))
 
     def match(self, svc: Service) -> Tuple[List[str], List[str], float, float]:
-        blob = " ".join([(svc.product or "").lower(),
-                         " ".join(svc.cpe).lower(),
-                         svc.service_name.lower()])
+        # An advisory's existence does not establish that this asset is affected.
+        # Require an identified vendor/product and an observed affected version.
+        if not svc.version or svc.version in ("*", "-"):
+            return [], [], 0.0, 0.0
+        if (svc.product or "").lower() == "httpd":
+            return [], [], 0.0, 0.0  # Generic appliance banner, not proof of Apache.
+        identities = {_cpe_parts(cpe) for cpe in svc.cpe}
+        if not any(identities):
+            mapped = _cpe_for(svc.product, svc.version)
+            identities = {_cpe_parts(mapped)} if mapped else set()
         cand = set()
-        for tok in set(re.split(r"[\s/,:]+", blob)):
-            if tok in self._by_product:
-                cand.update(self._by_product[tok])
-        if not cand:
-            for i, r in enumerate(self.rows):
-                if r[2] and r[2] in blob: cand.add(i)
+        for identity in identities:
+            cand.update(self._by_cpe.get(identity, []))
         hits, kev_hits = set(), []
         cvss, epss = 0.0, 0.0
         for i in cand:
             r = self.rows[i]
-            if (r[3] or r[4] or r[5] or r[6]) and \
-               not _vrange(svc.version, r[3], r[4], r[5], r[6]):
+            if not cve_sort_key(r[0])[0]:
+                continue
+            # Legacy rows without bounds lost their exact CPE version. They
+            # must be re-imported before they can support a version match.
+            if not any(r[3:7]) or not _vrange(svc.version, *r[3:7]):
                 continue
             hits.add(r[0])
             cvss = max(cvss, float(r[7] or 0))
             if r[0] in self.kev: kev_hits.append(r[0])
             if r[0] in self.epss: epss = max(epss, self.epss[r[0]])
-        return sorted(hits), sorted(set(kev_hits)), cvss, epss
+        return (sorted(hits, key=cve_sort_key, reverse=True),
+                sorted(set(kev_hits), key=cve_sort_key, reverse=True), cvss, epss)
 
 CVE: Optional[CveDB] = None
 
@@ -1301,10 +1354,13 @@ def discover_masscan(cidr, ports, nets, wait: int = 2, rate: int = 0):
 async def enrich_and_store(ip: str, port: int, round_id: int, require_http: bool = False):
     banner, tls = await asyncio.to_thread(grab_banner, ip, port)
     fp = fingerprint(banner, port)
-    if require_http and not fp["https_status"]:
+    if require_http and not fp["http_status"]:
         return None
     saved_banner = (re.split(r"\r?\n\r?\n", banner, maxsplit=1)[0] if fp["http_status"] else banner)
-    svc = Service(ip=ip, port=port, banner=saved_banner[:8192], tls=tls, scan_round=rount_id)
+    svc = Service(ip=ip, port=port, banner=saved_banner[:8192], tls=tls,
+                  scan_round=round_id, **{k: fp[k] for k in (
+                      "service_name", "product", "version", "extrainfo",
+                      "http_title", "http_server", "cpe")})
     if GEO: svc.geo = GEO.lookup(ip)
     if CVE:
         svc.cves, svc.kev, svc.cvss_max, svc.epss_max = CVE.match(svc)

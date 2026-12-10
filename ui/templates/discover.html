@@ -74,44 +74,16 @@
   <span id="dStatPerTag"></span>
 </div>
 
-<!-- ── Pinned source cards ────────────────────────────────────────────── -->
-<div class="discover-grid mb-2" id="pinnedCards">
-  <div class="d-card" style="border-top:3px solid var(--primary)">
-    <div class="d-card-banner d-banner-https"></div>
-    <div class="d-card-body">
-      <div class="d-card-ip" style="color:var(--primary)">NorthHarv Engine</div>
-      <div class="d-card-port">scanner · active</div>
-      <div class="d-card-product">Internet-wide host discovery</div>
-      <div style="font-size:.7rem;color:var(--fg-3);margin:.4rem 0;line-height:1.6">
-        Port and service banners.<br>
-        Device and vulnerability intelligence.<br>
-        Historical data and continuous monitoring.
-      </div>
-      <div class="d-card-meta">
-        <span class="d-tag d-tag-camera" style="background:rgba(88,166,255,.12);color:var(--primary);border-color:rgba(88,166,255,.3)">📡 ACTIVE</span>
-      </div>
-    </div>
+<!-- ── Service list ─────────────────────────────────────────────────────── -->
+<section class="discover-list" aria-label="Discovered services">
+  <div class="d-list-head d-row-main" aria-hidden="true">
+    <span>Asset / service</span><span class="d-row-product">Product</span>
+    <span class="d-row-risk">Advisory max</span><span>CVEs</span>
+    <span class="d-row-country">Country</span><span class="d-row-time">Last seen</span>
+    <span></span>
   </div>
-  <div class="d-card" style="border-top:3px solid var(--success)">
-    <div class="d-card-banner d-banner-https"></div>
-    <div class="d-card-body">
-      <div class="d-card-ip" style="color:var(--success)">Intelligence Index</div>
-      <div class="d-card-port">search · indexed</div>
-      <div class="d-card-product">Global cyberspace asset discovery</div>
-      <div style="font-size:.7rem;color:var(--fg-3);margin:.4rem 0;line-height:1.6">
-        HTTP headers, certificates and fingerprints.<br>
-        Extensive fingerprint rules.<br>
-        Large-scale asset search and API.
-      </div>
-      <div class="d-card-meta">
-        <span class="d-tag d-tag-camera" style="background:rgba(63,185,80,.12);color:var(--success);border-color:rgba(63,185,80,.3)">🔍 INDEXED</span>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- ── Card grid ────────────────────────────────────────────────────────── -->
-<div id="discoverGrid" class="discover-grid"></div>
+  <div id="discoverGrid"></div>
+</section>
 
 <div id="discoverEmpty" class="text-center text-dim mt-6" style="display:none">
   <svg class="icon" style="font-size:2.5rem;opacity:.3"><use href="#i-globe"/></svg>
@@ -130,47 +102,69 @@
 
 {% block scripts %}
 <style>
-.discover-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 1rem;
-}
-.d-card {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  overflow: hidden;
-  transition: transform .15s, box-shadow .15s;
-  text-decoration: none;
-  display: block;
-}
-.d-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 6px 24px rgba(0,0,0,.18);
-}
-.d-card-banner { height: 7px; background: var(--primary); }
-.d-card-body { padding: .9rem 1rem; }
-.d-card-ip { font-family: var(--font-mono); font-size: .85rem; font-weight: 700; color: var(--fg-1); margin-bottom: .2rem; }
-.d-card-port { font-family: var(--font-mono); font-size: .75rem; color: var(--fg-3); }
-.d-card-product { font-size: .78rem; color: var(--fg-2); margin: .35rem 0 .4rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.d-card-meta { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin-top: .45rem; }
-.d-card-country { font-size: .68rem; background: var(--surface-2); padding: .15rem .45rem; border-radius: 20px; color: var(--fg-3); }
-.d-card-time { font-size: .65rem; color: var(--fg-4); margin-left: auto; }
+.discover-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface-1); }
+.d-row { border-bottom: 1px solid var(--border); transition: background .12s; }
+.d-row:last-child { border-bottom: 0; }
+.d-row:hover, .d-row:has(details[open]) { background: var(--surface-2); }
+.d-row-main { display: grid; grid-template-columns: minmax(200px,1.4fr) minmax(130px,1.5fr) 100px 92px 64px 74px 28px; gap: .75rem; align-items: center; padding: .6rem .85rem; min-height: 49px; }
+.d-list-head { min-height: 36px; font-size: .62rem; color: var(--fg-3); text-transform: uppercase; letter-spacing: .08em; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+summary.d-row-main { cursor: pointer; list-style: none; }
+summary.d-row-main::-webkit-details-marker { display: none; }
+summary.d-row-main:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.d-row-asset { display: flex; align-items: center; gap: .65rem; min-width: 0; text-decoration: none; }
+.d-row-asset > .icon { width: 16px; height: 16px; flex-shrink: 0; }
+.d-row-address { min-width: 0; }
+.d-row-ip { color: var(--primary); font: 600 .8rem var(--font-mono); }
+.d-row-port { color: var(--fg-3); font: .67rem var(--font-mono); margin-left: .4rem; white-space: nowrap; }
+.d-row-product { min-width: 0; font-size: .74rem; color: var(--fg-2); }
+.d-row-product-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.d-row-tags { display: flex; gap: .25rem; margin-top: .2rem; }
+.d-row-tags:empty { display: none; }
+.d-row-risk .badge { font-size: .59rem; white-space: nowrap; }
+.d-row-count { display: flex; align-items: center; gap: .4rem; color: var(--primary); font-size: .72rem; white-space: nowrap; }
+.d-row-count .icon { width: 12px; height: 12px; transition: transform .12s; }
+details[open] > summary .d-row-count .icon { transform: rotate(90deg); }
+.d-row-country, .d-row-time { font-size: .68rem; color: var(--fg-3); white-space: nowrap; }
+.d-row-details { padding: .1rem .85rem .85rem 2.5rem; }
+.d-row-detail-meta { font-size: .67rem; color: var(--fg-3); margin: .25rem 0 .5rem; }
+.d-card-cves { margin-top: .25rem; }
+.d-card-cve-note { font-size: .65rem; color: var(--fg-3); margin-bottom: .35rem; }
+.d-card-cve-list { display: flex; flex-wrap: wrap; gap: .3rem; }
+.d-card-cve-list a { text-decoration: none; }
 .d-card-access { display:flex; align-items:center; gap:.35rem; margin-top:.45rem; padding:.3rem .5rem; background:var(--surface-2); border-radius:6px; border:1px solid var(--border); overflow:hidden; }
 .d-card-access-label { font-size:.6rem; font-weight:700; text-transform:uppercase; color:var(--fg-3); white-space:nowrap; letter-spacing:.04em; }
 .d-card-access-url { font-family:var(--font-mono); font-size:.65rem; color:var(--fg-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; min-width:0; }
-.d-card-access-copy { flex-shrink:0; background:none; border:none; cursor:pointer; color:var(--fg-3); padding:.1rem .2rem; border-radius:4px; display:flex; align-items:center; }
+.d-card-access-copy { flex-shrink:0; background:none; border:none; cursor:pointer; color:var(--fg-3); padding:.3rem; border-radius:4px; display:flex; align-items:center; justify-content:center; }
 .d-card-access-copy:hover { color:var(--primary); background:var(--surface-3); }
-.d-banner-http    { background: #3b82f6; }
-.d-banner-https   { background: #10b981; }
-.d-banner-ssh     { background: #8b5cf6; }
-.d-banner-ftp     { background: #f59e0b; }
-.d-banner-smtp    { background: #f97316; }
-.d-banner-rdp     { background: #ef4444; }
-.d-banner-telnet  { background: #64748b; }
-.d-banner-dns     { background: #06b6d4; }
-.d-banner-db      { background: #d97706; }
-.d-banner-unknown { background: var(--fg-4); }
+.d-banner-http    { color: #3b82f6; }
+.d-banner-https   { color: #10b981; }
+.d-banner-ssh     { color: #a78bfa; }
+.d-banner-ftp     { color: #f59e0b; }
+.d-banner-smtp    { color: #f97316; }
+.d-banner-rdp     { color: #ef4444; }
+.d-banner-telnet  { color: #64748b; }
+.d-banner-dns     { color: #06b6d4; }
+.d-banner-db      { color: #d97706; }
+.d-banner-unknown { color: var(--fg-4); }
+@media (max-width: 1180px) {
+  .d-row-main { grid-template-columns: minmax(180px,1.4fr) minmax(110px,1fr) 94px 82px 28px; gap: .5rem; }
+  .d-row-country, .d-row-time { display: none; }
+}
+@media (max-width: 600px) {
+  .topnav { gap: .35rem; padding-inline: .5rem; }
+  .nav-search { min-width: 0; margin-left: 0; }
+  .nav-actions { gap: .1rem; }
+  .nav-link { padding-inline: .35rem; }
+  .d-list-head { display: none; }
+  .d-row-main { grid-template-columns: minmax(0,1fr) 85px 28px; row-gap: .35rem; padding: .65rem .7rem; }
+  .d-row-asset { grid-column: 1; grid-row: 1; gap: .45rem; }
+  .d-row-port { display: block; margin: .1rem 0 0; }
+  .d-row-count { grid-column: 2; grid-row: 1; }
+  .d-row-main > .d-card-access-copy, .d-row-copy-placeholder { grid-column: 3; grid-row: 1; }
+  .d-row-product { grid-column: 1; grid-row: 2; padding-left: 1.45rem; }
+  .d-row-risk { grid-column: 2 / -1; grid-row: 2; }
+  .d-row-details { padding-left: .7rem; }
+}
 /* Tag chips */
 .tag-chip {
   padding: .25rem .65rem; border-radius: 20px; font-size: .72rem; cursor: pointer;
@@ -204,9 +198,16 @@ let allCards = [];
 let page = 0;
 const PAGE_SIZE = 60;
 let activeTagFilter = '';
+const expandedRows = new Set();
+
+function rememberExpanded(details) {
+  if (!details.isConnected) return;
+  if (details.open) expandedRows.add(details.dataset.rowKey);
+  else expandedRows.delete(details.dataset.rowKey);
+}
 
 function escHtml(s) {
-  return (s==null?'':String(s)).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return (s==null?'':String(s)).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 function relTime(iso) {
   if (!iso) return '';
@@ -231,25 +232,33 @@ function bannerClass(svc) {
 }
 function riskBadge(cvss) {
   const v = parseFloat(cvss)||0;
-  if (v>=9) return `<span class="badge badge-kev">CRIT ${v.toFixed(1)}</span>`;
-  if (v>=7) return `<span class="badge badge-high">HIGH ${v.toFixed(1)}</span>`;
-  if (v>=4) return `<span class="badge badge-medium">MED ${v.toFixed(1)}</span>`;
-  if (v>0)  return `<span class="badge badge-low">LOW ${v.toFixed(1)}</span>`;
+  const title = 'Stored maximum advisory score; asset applicability is unverified';
+  if (v>=9) return `<span class="badge badge-kev" title="${title}">CVE max ${v.toFixed(1)}</span>`;
+  if (v>=7) return `<span class="badge badge-high" title="${title}">CVE max ${v.toFixed(1)}</span>`;
+  if (v>=4) return `<span class="badge badge-medium" title="${title}">CVE max ${v.toFixed(1)}</span>`;
+  if (v>0)  return `<span class="badge badge-low" title="${title}">CVE max ${v.toFixed(1)}</span>`;
   return '';
 }
 function cveBadges(cves) {
   if (!cves) return '';
-  const list = cves.split(',').filter(Boolean);
+  const list = [...new Set(String(cves).split(',').map(c=>c.trim()).filter(Boolean))]
+    .sort((a,b)=>b.localeCompare(a,'en',{numeric:true}));
   if (!list.length) return '';
-  const show = list.slice(0,2).map(c=>`<span class="badge badge-kev text-xs">${escHtml(c)}</span>`).join('');
-  const more = list.length>2 ? `<span class="text-xs text-dim">+${list.length-2}</span>` : '';
-  return show+more;
+  const badges = list.map(c => /^CVE-\d{4}-\d{4,}$/.test(c)
+    ? `<a class="badge badge-info text-xs d-cve-source" href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(c)}" target="_blank" rel="noopener noreferrer" title="Open NVD advisory; this stored asset association is unverified">${escHtml(c)}</a>`
+    : `<span class="badge badge-medium text-xs" title="Invalid stored CVE identifier">${escHtml(c)}</span>`
+  ).join('');
+  return `<div class="d-card-cves"><div class="d-card-cve-note">${list.length} stored CVE candidate${list.length===1?'':'s'} · applicability unverified · highest IDs first</div><div class="d-card-cve-list">${badges}</div></div>`;
 }
 function buildCard(h, isNew=false) {
   const svc = h.service_name||h.service||'';
   const prod = [h.product,h.version].filter(Boolean).join(' ')||svc||'—';
   const country = h.country_code||h.country||'';
   const acc = primaryAccess(h);
+  const key = `${h.ip}:${h.port}`;
+  const cves = cveBadges(h.cves);
+  const count = new Set(String(h.cves||'').split(',').map(c=>c.trim()).filter(Boolean)).size;
+  const glyph = /ssh/i.test(svc) ? 'terminal' : /http/i.test(svc) ? 'globe' : /mysql|postgres|redis|mongo/i.test(svc) ? 'database' : 'server';
   const accRow = acc ? `
       <div class="d-card-access" title="${escHtml(acc.url)}">
         <span class="d-card-access-label">${escHtml(acc.label)}</span>
@@ -260,21 +269,23 @@ function buildCard(h, isNew=false) {
           <svg class="icon" style="width:11px;height:11px"><use href="#i-clipboard"/></svg>
         </button>
       </div>` : '';
-  return `<a class="d-card${isNew?' d-card-new':''}" href="/host/${encodeURIComponent(h.ip)}">
-    <div class="d-card-banner ${bannerClass(svc)}"></div>
-    <div class="d-card-body">
-      <div class="d-card-ip">${escHtml(h.ip)}</div>
-      <div class="d-card-port">:${escHtml(String(h.port))} · ${escHtml(svc||'unknown')}</div>
-      <div class="d-card-product" title="${escHtml(prod)}">${escHtml(prod)}</div>
-      <div class="d-card-meta">
-        ${riskBadge(h.cvss_max)}
-        ${cveBadges(h.cves)}
-        ${tagBadges(h)}
-        ${country?`<span class="d-card-country">${escHtml(country)}</span>`:''}
-        <span class="d-card-time">${relTime(h.last_seen)}</span>
-      </div>${accRow}
-    </div>
-  </a>`;
+  const row = `
+    <a class="d-row-asset" href="/host/${encodeURIComponent(h.ip)}">
+      <svg class="icon ${bannerClass(svc)}"><use href="#i-${glyph}"/></svg>
+      <span class="d-row-address"><span class="d-row-ip">${escHtml(h.ip)}</span><span class="d-row-port">:${escHtml(String(h.port))} · ${escHtml(svc||'unknown')}</span></span>
+    </a>
+    <span class="d-row-product"><span class="d-row-product-name" title="${escHtml(prod)}">${escHtml(prod)}</span><span class="d-row-tags">${tagBadges(h)}</span></span>
+    <span class="d-row-risk">${riskBadge(h.cvss_max)}</span>
+    <span class="d-row-count">${count ? `${count} CVE${count===1?'':'s'} <svg class="icon"><use href="#i-chev-right"/></svg>` : '<span class="text-dim">No CVEs</span>'}</span>
+    <span class="d-row-country">${escHtml(country||'—')}</span>
+    <span class="d-row-time">${relTime(h.last_seen)}</span>
+    ${acc ? `<button class="d-card-access-copy" onclick="copyAccess('${acc.url.replace(/'/g,"\\'")}',event)" title="Copy ${escHtml(acc.label)} access path" aria-label="Copy access path for ${escHtml(key)}"><svg class="icon" style="width:13px;height:13px"><use href="#i-clipboard"/></svg></button>` : '<span class="d-row-copy-placeholder"></span>'}`;
+  return `<article class="d-row${isNew?' d-card-new':''}">
+    ${cves ? `<details data-row-key="${escHtml(key)}" ontoggle="rememberExpanded(this)"${expandedRows.has(key)?' open':''}>
+      <summary class="d-row-main">${row}</summary>
+      <div class="d-row-details"><div class="d-row-detail-meta">${escHtml(prod)} · ${escHtml(country||'Country unknown')} · Seen ${relTime(h.last_seen)}</div>${cves}${accRow}</div>
+    </details>` : `<div class="d-row-main">${row}</div>`}
+  </article>`;
 }
 
 function tagList(h) {
@@ -380,7 +391,7 @@ function matchesFilters(h) {
     if (!tagList(h).includes(activeTagFilter)) return false;
   }
   if (q) {
-    const hay = [h.ip,h.product,h.version,h.service_name,h.service,h.country_code,h.country,h.tags].filter(Boolean).join(' ').toLowerCase();
+    const hay = [h.ip,h.product,h.version,h.service_name,h.service,h.country_code,h.country,h.tags,h.cves].filter(Boolean).join(' ').toLowerCase();
     if (!hay.includes(q)) return false;
   }
   if (risk) {

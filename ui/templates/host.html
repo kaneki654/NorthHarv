@@ -402,20 +402,24 @@ function portCard(p, idx) {
   const sev = severityClass(p.severity);
   const techs = parseJson(p.techs);
   const techList = Array.isArray(techs) ? techs : [];
-  const cves = p.cves_list || [];
+  const cves = [...(p.cves_list || [])].sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
 
   const cveRows = cves.length ? `
     <div class="table-scroll mb-3">
       <table class="port-table">
         <thead><tr><th>CVE</th><th>CVSS</th><th>EPSS</th><th>KEV</th></tr></thead>
-        <tbody>${cves.slice(0, 25).map(c => `
+        <tbody>${cves.map(c => {
+          const advisory = (p.cve_details || {})[c] || {};
+          const score = Number(advisory.cvss) || 0;
+          const scoreClass = score >= 9 ? 'badge-critical' : score >= 7 ? 'badge-high' : score >= 4 ? 'badge-medium' : 'badge-low';
+          return `
           <tr>
-            <td><a href="/cve/${encodeURIComponent(c)}" class="cve-id">${escHtml(c)}</a></td>
-            <td>${p.cvss_max > 0 ? `<span class="badge ${sev}">${p.cvss_max.toFixed(1)}</span>` : '—'}</td>
-            <td class="text-mono text-xs">${p.epss_max > 0 ? (p.epss_max * 100).toFixed(1) + '%' : '—'}</td>
+            <td><a href="/cve/${encodeURIComponent(c)}" class="cve-id">${escHtml(c)}</a> <a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(c)}" target="_blank" rel="noopener noreferrer" class="text-xs text-dim">NVD</a></td>
+            <td>${score > 0 ? `<span class="badge ${scoreClass}">${score.toFixed(1)}</span>` : '—'}</td>
+            <td class="text-mono text-xs">${advisory.epss != null ? (advisory.epss * 100).toFixed(1) + '%' : '—'}</td>
             <td>${(p.kev_list || []).includes(c)
                   ? `<span class="badge badge-kev">${icon('i-flame')} KEV</span>` : '—'}</td>
-          </tr>`).join('')}</tbody>
+          </tr>`; }).join('')}</tbody>
       </table>
     </div>` : '';
 
@@ -468,7 +472,7 @@ function portCard(p, idx) {
           <div class="banner-cell">${escHtml(p.http_headers)}</div>` : ''}
 
         ${renderCert(tls) ? `<div class="mt-3">${renderCert(tls)}</div>` : ''}
-        ${cveRows ? `<div class="mt-3"><div class="mb-1 text-xs text-dim">Vulnerabilities</div>${cveRows}</div>` : ''}
+        ${cveRows ? `<div class="mt-3"><div class="mb-1 text-xs text-dim">CVE candidates · asset applicability unverified</div>${cveRows}</div>` : ''}
 
         <div class="flex gap-2 mt-2" style="flex-wrap:wrap">
           <a class="btn btn-ghost btn-xs" href="/api/risk?ip=${encodeURIComponent(HOST_IP)}&port=${p.port}" target="_blank" rel="noopener">
